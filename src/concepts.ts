@@ -6,7 +6,7 @@ import { closestAspectRatio, generateArtBrief } from "./ai";
 import { microSeasonFor } from "./microseasons";
 import { fetchDailyNews } from "./news";
 import type { Reporter } from "./reporting";
-import { logStatus } from "./utils";
+import { logStatus, sleep } from "./utils";
 
 export const ART_CONCEPTS = [
 	"movie",
@@ -426,6 +426,7 @@ async function moviePiece(ctx: PieceContext): Promise<Piece> {
 		const piece = await artPiece(ctx, [
 			`Concept: a scene from the film "${film.title}" (${film.year}), re-imagined as if painted by ${painter.name} (${painter.hint}).`,
 			`Choose ONE iconic, instantly recognisable scene, taken only from the plot summary below: do not invent events that are not in it. Prefer a scene that suits the ${ctx.edition}, and skip violent ones.`,
+			`The artist sets only the technique, palette and composition. Keep the film's own world: its characters (their ethnicity, age and gender), costumes, setting, country and period, as the plot describes them. Do not move the scene into the artist's own country or era.`,
 			`Evoke the scene through setting, composition, costume, props and colour. Figures are painted in the artist's manner, not as photo-real likenesses of actors.`,
 			`Plot summary (from Wikipedia):`,
 			`"""`,
@@ -716,13 +717,22 @@ async function masterpiecePiece(ctx: PieceContext): Promise<Piece> {
 	};
 }
 
-async function getJson<T>(url: string): Promise<T> {
+async function getJson<T>(url: string, retries = 2): Promise<T> {
 	const res = await fetch(url, {
 		headers: { "User-Agent": "the-ink-press/0.1", Accept: "application/json" },
 		signal: AbortSignal.timeout(30_000),
 	});
+	const { origin, pathname } = new URL(url);
+	if ((res.status === 429 || res.status === 503) && retries > 0) {
+		// Rate limited or busy (Wikimedia, Met): wait as asked, capped at 30s.
+		const wait = Math.min(Number(res.headers.get("retry-after")) || 5, 30);
+		logStatus(
+			`GET ${origin}${pathname}: HTTP ${res.status}, retrying in ${wait}s`,
+		);
+		await sleep(wait * 1000);
+		return getJson(url, retries - 1);
+	}
 	if (!res.ok) {
-		const { origin, pathname } = new URL(url);
 		throw new Error(`GET ${origin}${pathname} failed: HTTP ${res.status}`);
 	}
 	return (await res.json()) as T;

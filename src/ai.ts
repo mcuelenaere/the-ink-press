@@ -1,4 +1,5 @@
-import { gateway, Output, streamText, zodSchema } from "ai";
+import { ResizeFit, Transformer } from "@napi-rs/image";
+import { gateway, generateText, Output, streamText, zodSchema } from "ai";
 import { z } from "zod";
 
 import { logLlmStream, toOneLineJson } from "./ai-utils";
@@ -7,6 +8,7 @@ import {
 	GEMINI_HEADLINES_MODEL,
 	HEADLINES_MODEL,
 	IMAGE_MODEL,
+	VISION_MODEL,
 } from "./models";
 import type { NewsHeadline } from "./news/types";
 import { getReporter, type Reporter } from "./reporting";
@@ -216,7 +218,7 @@ export async function generateImage(options: {
 			`Generate exactly one image based on this prompt.`,
 			`Do not return any additional text unless necessary.`,
 			captionText
-				? `Ensure the image includes this exact short text (legible): ${captionText}`
+				? `Paint this exact short text, small and legible, into the scene itself near the bottom (not on a separate strip, border, banner or label): ${captionText}`
 				: "",
 			aspectRatio ? `The image must have a ${aspectRatio} aspect ratio.` : "",
 			``,
@@ -242,4 +244,50 @@ export async function generateImage(options: {
 			: undefined,
 		rawText: await result.text,
 	};
+}
+
+const FramingSchema = z.object({
+	framed: z.boolean(),
+	reason: z.string(),
+});
+
+/**
+ * Asks a vision model whether a generated painting sits inside a drawn border, mat
+ * or caption strip. Pixel statistics can't tell such a strip from a plain sky,
+ * wall or tabletop in the scene; a model can.
+ */
+export async function checkFraming(
+	image: { file: Uint8Array },
+	reporter?: Reporter,
+): Promise<z.infer<typeof FramingSchema>> {
+	const report = getReporter(reporter);
+	const small = await new Transformer(image.file)
+		.resize({ width: 768, fit: ResizeFit.Inside })
+		.jpeg(85);
+	const { output } = await generateText({
+		model: gateway(VISION_MODEL),
+		output: Output.object({
+			schema: zodSchema(FramingSchema),
+			name: "Framing",
+		}),
+		messages: [
+			{
+				role: "user",
+				content: [
+					{
+						type: "text",
+						text: [
+							"This image should be a full-bleed painting: the scene fills the canvas to every edge, with any caption painted inside the scene.",
+							"framed = true if the painting instead has something that is not part of the scene along an edge: a border, frame, mat, margin, paper edge, or a plain band or strip (for example a strip under the picture that holds the caption).",
+							"Plain areas that belong to the scene (sky, fog, a wall, a tabletop, snow) do not count, even with the caption on them.",
+							"Give a one-sentence reason.",
+						].join("\n"),
+					},
+					{ type: "file", data: small, mediaType: "image/jpeg" },
+				],
+			},
+		],
+	});
+	report(`FRAMING: framed=${output.framed} (${output.reason})`);
+	return output;
 }

@@ -4,6 +4,7 @@ import { Command } from "commander";
 
 import {
 	CHATGPT_HEADLINES_MODEL,
+	checkFraming,
 	closestAspectRatio,
 	GEMINI_HEADLINES_MODEL,
 	generateImage,
@@ -268,12 +269,28 @@ async function runCycle(
 				logStatus(
 					`Image generation: starting (model=gateway:${IMAGE_MODEL}, aspectRatio=${aspectRatio ?? "default"})`,
 				);
-				const imageResult = await generateImage({
-					imagePrompt: piece.imagePrompt,
-					captionText: piece.captionText,
-					aspectRatio,
-					reporter,
-				});
+				// The image model sometimes still draws a border or caption strip;
+				// regenerate up to twice when a vision check spots one.
+				let imageResult: Awaited<ReturnType<typeof generateImage>>;
+				for (let attempt = 1; ; attempt++) {
+					imageResult = await generateImage({
+						imagePrompt: piece.imagePrompt,
+						captionText: piece.captionText,
+						aspectRatio,
+						reporter,
+					});
+					if (!imageResult.image || attempt === 3) break;
+					const framing = await checkFraming(imageResult.image, reporter).catch(
+						(err) => {
+							logStatus(`Framing check failed, keeping the image: ${err}`);
+							return { framed: false, reason: "check failed" };
+						},
+					);
+					if (!framing.framed) break;
+					logStatus(
+						`Image generation: attempt ${attempt} has a drawn border or strip (${framing.reason}); regenerating`,
+					);
+				}
 				manifest.image = {
 					mediaType: imageResult.image?.mediaType ?? null,
 					hadImageFile: Boolean(imageResult.image),
