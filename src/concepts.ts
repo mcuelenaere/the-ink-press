@@ -1,6 +1,7 @@
 // What gets painted: each concept turns today's context into one piece.
 
 import fs from "node:fs";
+import { ResizeFit, Transformer } from "@napi-rs/image";
 import { closestAspectRatio, generateArtBrief } from "./ai";
 import { microSeasonFor } from "./microseasons";
 import { fetchDailyNews } from "./news";
@@ -443,9 +444,9 @@ async function artPiece(ctx: PieceContext, lines: string[]): Promise<Piece> {
 		`- Compose for a ${orientation} canvas${ratio}, with nothing important near the outer edges.`,
 		`- Set the mood: ${mood}.`,
 		`- Stay bedroom-appropriate: nothing violent, gory, frightening or sexual.`,
-		`- Not depict a frame, screen, poster, mockup, wall or museum: paint the scene itself, edge to edge.`,
+		`- Be full-bleed: the painted scene fills the whole canvas to every edge, with no border, margin, mat, frame, paper edge or blank band (the display already hangs in a physical frame). Do not depict a screen, poster, mockup, wall or museum.`,
 		ctx.caption
-			? `- Ask for the captionText as small, tasteful, legible text in the bottom-right corner, well inside the edges.`
+			? `- Ask for the captionText as small, tasteful, legible text painted inside the scene itself, centred near the bottom and well inside the edges (the outer 5% may be cropped), set on a calm area of the picture so it stays readable; not on a separate strip or label.`
 			: `- State that the image contains no text, letters, numbers or signatures.`,
 		``,
 		`Return JSON matching the schema exactly.`,
@@ -464,6 +465,7 @@ type MetObject = {
 	objectID: number;
 	isPublicDomain: boolean;
 	primaryImage: string;
+	primaryImageSmall: string;
 	title: string;
 	artistDisplayName: string;
 	objectDate: string;
@@ -476,6 +478,26 @@ type MetObject = {
 
 const MET_API = "https://collectionapi.metmuseum.org/public/collection";
 
+/**
+ * Mean luminance (0-1) below which a painting turns to mud on e-ink. Calibration
+ * knob: 0.3 keeps about a third of the Met highlights (most old masters are 0.1-0.25).
+ */
+const MIN_BRIGHTNESS = 0.3;
+
+async function brightness(url: string): Promise<number> {
+	const res = await fetch(url, { signal: AbortSignal.timeout(60_000) });
+	if (!res.ok) throw new Error(`GET ${url} failed: HTTP ${res.status}`);
+	const px = await new Transformer(new Uint8Array(await res.arrayBuffer()))
+		.resize(32, 32, null, ResizeFit.Fill)
+		.rawPixels();
+	const ch = px.length / (32 * 32); // 3 (RGB) or 4 (RGBA)
+	let sum = 0;
+	for (let i = 0; i < px.length; i += ch) {
+		sum += 0.2126 * px[i] + 0.7152 * px[i + 1] + 0.0722 * px[i + 2];
+	}
+	return sum / (32 * 32) / 255;
+}
+
 /** A real public-domain painting from the Met's European Paintings highlights. */
 async function masterpiecePiece(ctx: PieceContext): Promise<Piece> {
 	const { objectIDs } = await getJson<{ objectIDs: number[] }>(
@@ -483,10 +505,12 @@ async function masterpiecePiece(ctx: PieceContext): Promise<Piece> {
 	);
 	const shown = new Set(recentTitles(ctx, "masterpiece", MAX_HISTORY));
 
-	for (let attempt = 0; attempt < 8; attempt++) {
-		const o = await getJson<MetObject>(
-			`${MET_API}/v1/objects/${pick(objectIDs)}`,
-		);
+	// Try them all in random order: only ~1 in 6 is light enough and the right shape.
+	const ids = objectIDs
+		.map((id) => ({ id, r: Math.random() }))
+		.sort((a, b) => a.r - b.r);
+	for (const { id } of ids) {
+		const o = await getJson<MetObject>(`${MET_API}/v1/objects/${id}`);
 		const title = `${o.title}, ${o.artistDisplayName || "unknown artist"}${o.objectDate ? ` (${o.objectDate})` : ""}`;
 		const overall = o.measurements?.find(
 			(m) => m.elementName === "Overall",
@@ -502,6 +526,13 @@ async function masterpiecePiece(ctx: PieceContext): Promise<Piece> {
 			shown.has(title) ||
 			wrongShape
 		) {
+			continue;
+		}
+		const light = await brightness(o.primaryImageSmall || o.primaryImage);
+		if (light < MIN_BRIGHTNESS) {
+			logStatus(
+				`Masterpiece: skipping ${title}, too dark (${light.toFixed(2)})`,
+			);
 			continue;
 		}
 
@@ -530,7 +561,9 @@ async function masterpiecePiece(ctx: PieceContext): Promise<Piece> {
 			},
 		};
 	}
-	throw new Error("No suitable Met painting found in this batch; try again");
+	throw new Error(
+		"No unshown Met highlight is light enough and the right shape; lower MIN_BRIGHTNESS or widen the search",
+	);
 }
 
 async function getJson<T>(url: string): Promise<T> {

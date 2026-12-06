@@ -503,6 +503,43 @@ export function resizeImageForFrame(
  * @param resolution - The panel's native resolution
  * @param rotate - Rotation in degrees (0, 90, 180, 270), applied before resizing.
  */
+/** Is this line of pixels a flat near-white or near-black band (std of every channel < 4)? */
+function isFlatBand(px: Uint8Array, offset: number, stride: number, n: number) {
+	const means: number[] = [];
+	for (let c = 0; c < 3; c++) {
+		let sum = 0;
+		let sumSq = 0;
+		for (let i = 0; i < n; i++) {
+			const v = px[offset + i * stride + c];
+			sum += v;
+			sumSq += v * v;
+		}
+		const mean = sum / n;
+		if (sumSq / n - mean * mean > 16) return false;
+		means.push(mean);
+	}
+	return means.every((m) => m > 235) || means.every((m) => m < 20);
+}
+
+/**
+ * The image minus any flat white/black bands along its edges (a mat or letterbox the
+ * image model drew), at most 10% per side.
+ */
+export function trimFlatBorder(px: Uint8Array, width: number, height: number) {
+	const ch = px.length / (width * height); // 3 (RGB) or 4 (RGBA)
+	const row = (y: number) => isFlatBand(px, y * width * ch, ch, width);
+	const col = (x: number) => isFlatBand(px, x * ch, width * ch, height);
+	let top = 0;
+	let bottom = height;
+	let left = 0;
+	let right = width;
+	while (top < height * 0.1 && row(top)) top++;
+	while (bottom > height * 0.9 && row(bottom - 1)) bottom--;
+	while (left < width * 0.1 && col(left)) left++;
+	while (right > width * 0.9 && col(right - 1)) right--;
+	return { x: left, y: top, width: right - left, height: bottom - top };
+}
+
 export async function resizeCover(
 	imageBytes: Uint8Array,
 	resolution: FrameResolution,
@@ -519,6 +556,20 @@ export async function resizeCover(
 		`RESIZE: ${originalWidth}x${originalHeight} -> ` +
 			`${resolution.width}x${resolution.height}${rotateMsg}`,
 	);
+
+	const box = trimFlatBorder(
+		await transformer.rawPixels(),
+		originalWidth,
+		originalHeight,
+	);
+	if (box.width < originalWidth || box.height < originalHeight) {
+		logStatus(
+			`RESIZE: trimming flat border to ${box.width}x${box.height}+${box.x}+${box.y}`,
+		);
+		imageBytes = await new Transformer(imageBytes)
+			.crop(box.x, box.y, box.width, box.height)
+			.png();
+	}
 
 	// Build the @napi-rs/image pipeline:
 	// 1. Apply rotation if specified
