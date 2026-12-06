@@ -46,8 +46,8 @@ cp .env.example .env
 ```
 
 Then set `AI_GATEWAY_API_KEY` (used for ChatGPT web search
-(`openai/gpt-5.6-luna`), Gemini Google Search (`google/gemini-3.5-flash-lite`),
-briefs (`openai/gpt-5.6-luna`), and `google/gemini-3.1-flash-image`). The
+(`openai/gpt-6-luna`), Gemini Google Search (`google/gemini-3.5-flash-lite`),
+briefs (`openai/gpt-6-luna`), and `google/gemini-3.1-flash-image`). The
 `masterpiece` concept doesn't need it.
 
 ### Inkposter
