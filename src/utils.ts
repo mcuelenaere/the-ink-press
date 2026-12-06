@@ -4,6 +4,26 @@ export function sleep(ms: number) {
 	return new Promise((resolve) => setTimeout(resolve, ms));
 }
 
+export async function retry<T>(
+	label: string,
+	fn: () => Promise<T>,
+	attempts = 5,
+	delayMs = 30_000,
+): Promise<T> {
+	for (let attempt = 1; ; attempt++) {
+		try {
+			return await fn();
+		} catch (err) {
+			logStatus(
+				`${label}: attempt ${attempt}/${attempts} failed: ${err instanceof Error ? err.message : String(err)}`,
+			);
+			if (attempt >= attempts) throw err;
+			logStatus(`${label}: retrying in ${delayMs / 1000}s...`);
+			await sleep(delayMs);
+		}
+	}
+}
+
 export function isoTimestampForPath(d = new Date()) {
 	// 2025-12-24T13-40-12Z
 	return d

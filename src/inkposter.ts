@@ -114,7 +114,7 @@ const FRAME_RESOLUTIONS: Record<FrameModel, FrameResolution> = {
 // Config
 // ─────────────────────────────────────────────────────────────────────────────
 
-function parseFrameModel(value: string): FrameModel {
+export function parseFrameModel(value: string): FrameModel {
 	const normalized = value.trim();
 	if (normalized === "Frame_13_3" || normalized === "13.3") return "Frame_13_3";
 	if (normalized === "Frame_28_5" || normalized === "28.5") return "Frame_28_5";
@@ -125,12 +125,15 @@ function parseFrameModel(value: string): FrameModel {
 	);
 }
 
-function parseRotation(value: string | undefined): RotationAngle {
+export function parseRotation(
+	value: string | undefined,
+	envName = "INKPOSTER_ROTATE",
+): RotationAngle {
 	if (!value) return 0;
 	const num = parseInt(value.trim(), 10);
 	if (num === 0 || num === 90 || num === 180 || num === 270) return num;
 	throw new Error(
-		`Invalid INKPOSTER_ROTATE: "${value}". Valid values: 0, 90, 180, 270`,
+		`Invalid ${envName}: "${value}". Valid values: 0, 90, 180, 270`,
 	);
 }
 
@@ -483,20 +486,28 @@ function rotationAngleToOrientation(
 
 /**
  * Resize an image to fit the target frame's resolution.
- * Uses cover fit (fills the frame, cropping if needed) to ensure exact dimensions.
  * Converts to JPEG for optimal compatibility with the Inkposter API.
- *
- * @param imageBytes - The original image bytes
- * @param frameModel - Target frame model (determines resolution)
- * @param rotate - Rotation in degrees (0, 90, 180, 270).
  */
-export async function resizeImageForFrame(
+export function resizeImageForFrame(
 	imageBytes: Uint8Array,
 	frameModel: FrameModel,
 	rotate: RotationAngle = 0,
 ): Promise<ResizeResult> {
-	const resolution = FRAME_RESOLUTIONS[frameModel];
+	return resizeCover(imageBytes, FRAME_RESOLUTIONS[frameModel], rotate);
+}
 
+/**
+ * Rotate, then resize with cover fit (fills the panel, cropping if needed) to
+ * exactly the panel's native resolution, and encode as JPEG.
+ *
+ * @param resolution - The panel's native resolution
+ * @param rotate - Rotation in degrees (0, 90, 180, 270), applied before resizing.
+ */
+export async function resizeCover(
+	imageBytes: Uint8Array,
+	resolution: FrameResolution,
+	rotate: RotationAngle = 0,
+): Promise<ResizeResult> {
 	// Get original image metadata
 	const transformer = new Transformer(imageBytes);
 	const metadata = await transformer.metadata();
@@ -505,8 +516,8 @@ export async function resizeImageForFrame(
 
 	const rotateMsg = rotate !== 0 ? `, rotate ${rotate}°` : "";
 	logStatus(
-		`INKPOSTER: resizing image from ${originalWidth}x${originalHeight} ` +
-			`to ${resolution.width}x${resolution.height} for ${frameModel}${rotateMsg}`,
+		`RESIZE: ${originalWidth}x${originalHeight} -> ` +
+			`${resolution.width}x${resolution.height}${rotateMsg}`,
 	);
 
 	// Build the @napi-rs/image pipeline:
@@ -536,9 +547,7 @@ export async function resizeImageForFrame(
 		optimizeScans: true,
 	});
 
-	logStatus(
-		`INKPOSTER: image resized (${resizedBuffer.byteLength} bytes, image/jpeg)`,
-	);
+	logStatus(`RESIZE: done (${resizedBuffer.byteLength} bytes, image/jpeg)`);
 
 	return {
 		resizedBytes: new Uint8Array(resizedBuffer),

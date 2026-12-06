@@ -122,15 +122,80 @@ export async function generateDailyBrief(options: {
 	return out;
 }
 
+const ArtBriefSchema = z.object({
+	title: z.string().min(1),
+	captionText: z.string(),
+	imagePrompt: z.string().min(1),
+});
+
+export type ArtBrief = z.infer<typeof ArtBriefSchema>;
+
+/** One structured LLM call that turns a concept's context into an image prompt. */
+export async function generateArtBrief(options: {
+	prompt: string;
+	reporter?: Reporter;
+}): Promise<ArtBrief> {
+	const report = getReporter(options.reporter);
+	const startedAt = Date.now();
+
+	report(`ART BRIEF: streaming start (model=gateway:${HEADLINES_MODEL})`);
+	const result = await streamText({
+		model: gateway(HEADLINES_MODEL),
+		output: Output.object({
+			schema: zodSchema(ArtBriefSchema),
+			name: "ArtBrief",
+			description: "Title, caption text and image prompt for one artwork.",
+		}),
+		prompt: options.prompt,
+	});
+
+	await logLlmStream(report, result.stream, "ART BRIEF");
+
+	const out = await result.output;
+	report(`ART BRIEF: done (ms=${Date.now() - startedAt})`);
+	return out;
+}
+
+const ASPECT_RATIOS = [
+	"1:1",
+	"2:3",
+	"3:2",
+	"3:4",
+	"4:3",
+	"4:5",
+	"5:4",
+	"9:16",
+	"16:9",
+	"21:9",
+] as const;
+
+export type AspectRatio = (typeof ASPECT_RATIOS)[number];
+
+/** The supported aspect ratio closest to the given size (compared in log space). */
+export function closestAspectRatio(size: {
+	width: number;
+	height: number;
+}): AspectRatio {
+	const target = Math.log(size.width / size.height);
+	const distance = (ratio: AspectRatio) => {
+		const [w, h] = ratio.split(":").map(Number) as [number, number];
+		return Math.abs(Math.log(w / h) - target);
+	};
+	return ASPECT_RATIOS.reduce((best, r) =>
+		distance(r) < distance(best) ? r : best,
+	);
+}
+
 export async function generateImage(options: {
 	imagePrompt: string;
 	captionText?: string;
+	aspectRatio?: AspectRatio;
 	reporter?: Reporter;
 }): Promise<{
 	image?: { file: Uint8Array; mediaType: string };
 	rawText: string;
 }> {
-	const { imagePrompt, captionText, reporter } = options;
+	const { imagePrompt, captionText, aspectRatio, reporter } = options;
 	const report = reporter?.info ?? (() => {});
 	const startedAt = Date.now();
 
@@ -142,6 +207,9 @@ export async function generateImage(options: {
 			google: {
 				responseModalities: ["IMAGE"],
 				thinkingConfig: { thinkingLevel: "high" },
+				...(aspectRatio
+					? { imageConfig: { aspectRatio, imageSize: "2K" } }
+					: {}),
 			},
 		},
 		prompt: [
@@ -150,6 +218,7 @@ export async function generateImage(options: {
 			captionText
 				? `Ensure the image includes this exact short text (legible): ${captionText}`
 				: "",
+			aspectRatio ? `The image must have a ${aspectRatio} aspect ratio.` : "",
 			``,
 			imagePrompt,
 		].join("\n"),

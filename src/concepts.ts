@@ -1,0 +1,543 @@
+// What gets painted: each concept turns today's context into one piece.
+
+import fs from "node:fs";
+import { closestAspectRatio, generateArtBrief } from "./ai";
+import { microSeasonFor } from "./microseasons";
+import { fetchDailyNews } from "./news";
+import type { Reporter } from "./reporting";
+import { logStatus } from "./utils";
+
+export const ART_CONCEPTS = [
+	"movie",
+	"weather",
+	"microseason",
+	"onthisday",
+	"masterpiece",
+] as const;
+export const CONCEPTS = ["news", ...ART_CONCEPTS] as const;
+export type ConceptId = (typeof CONCEPTS)[number];
+export type Edition = "morning" | "evening";
+
+export type Piece = {
+	title: string;
+	captionText?: string;
+	/** Set for generated pieces. */
+	imagePrompt?: string;
+	/** Set for pieces that use an existing image. */
+	image?: { file: Uint8Array; mediaType: string };
+	/** Extra text files for the run directory. */
+	files?: Record<string, string>;
+	/** Merged into the run manifest. */
+	details?: Record<string, unknown>;
+};
+
+export type PieceContext = {
+	now: Date;
+	edition: Edition;
+	caption: boolean;
+	/** The target's size on the wall, if known. */
+	size?: { width: number; height: number };
+	history: HistoryEntry[];
+	news: { prompt: string; rssFeeds?: string[]; maxHeadlines: number };
+	reporter: Reporter;
+};
+
+// ─────────────────────────────────────────────────────────────────────────────
+// Choosing a concept
+// ─────────────────────────────────────────────────────────────────────────────
+
+/** Comma-separated concept names; "art" means all concepts except news. */
+export function parseConcepts(value: string): ConceptId[] {
+	const out = new Set<ConceptId>();
+	for (const raw of value.split(",")) {
+		const name = raw.trim();
+		if (!name) continue;
+		if (name === "art") {
+			for (const c of ART_CONCEPTS) out.add(c);
+		} else if ((CONCEPTS as readonly string[]).includes(name)) {
+			out.add(name as ConceptId);
+		} else {
+			throw new Error(
+				`Unknown concept "${name}". Valid concepts: ${CONCEPTS.join(", ")}, art`,
+			);
+		}
+	}
+	if (out.size === 0) throw new Error("--concept needs at least one concept");
+	return [...out];
+}
+
+/** Drops concepts whose configuration is missing. */
+export function availableConcepts(concepts: ConceptId[]): ConceptId[] {
+	const hasLocation = Boolean(
+		process.env.ART_LATITUDE && process.env.ART_LONGITUDE,
+	);
+	if (hasLocation || !concepts.includes("weather")) return concepts;
+	const rest = concepts.filter((c) => c !== "weather");
+	if (rest.length === 0) {
+		throw new Error("The weather concept needs ART_LATITUDE and ART_LONGITUDE");
+	}
+	logStatus("Skipping weather concept: ART_LATITUDE/ART_LONGITUDE not set");
+	return rest;
+}
+
+/** Random concept, never the same as the last one shown from this list. */
+export function pickConcept(
+	concepts: ConceptId[],
+	history: HistoryEntry[],
+	random = Math.random,
+): ConceptId {
+	const last = [...history]
+		.reverse()
+		.find((e) => concepts.includes(e.concept))?.concept;
+	const pool =
+		concepts.length > 1 ? concepts.filter((c) => c !== last) : concepts;
+	return pool[Math.floor(random() * pool.length)] as ConceptId;
+}
+
+export function needsAi(concept: ConceptId) {
+	return concept !== "masterpiece";
+}
+
+export function defaultEdition(now: Date): Edition {
+	return now.getHours() < 14 ? "morning" : "evening";
+}
+
+// ─────────────────────────────────────────────────────────────────────────────
+// History (to avoid repeats)
+// ─────────────────────────────────────────────────────────────────────────────
+
+export type HistoryEntry = { at: string; concept: ConceptId; title: string };
+
+const MAX_HISTORY = 300;
+
+function historyFile() {
+	return process.env.ART_HISTORY_FILE ?? ".art-history.json";
+}
+
+export function loadHistory(): HistoryEntry[] {
+	try {
+		const data: unknown = JSON.parse(fs.readFileSync(historyFile(), "utf8"));
+		return Array.isArray(data) ? (data as HistoryEntry[]) : [];
+	} catch {
+		return []; // First run, or unreadable: start fresh.
+	}
+}
+
+export function saveHistory(history: HistoryEntry[], entry: HistoryEntry) {
+	const next = [...history, entry].slice(-MAX_HISTORY);
+	try {
+		fs.writeFileSync(historyFile(), `${JSON.stringify(next, null, 2)}\n`);
+	} catch (err) {
+		logStatus(`warning: could not write ${historyFile()}: ${err}`);
+	}
+}
+
+function recentTitles(ctx: PieceContext, concept: ConceptId, max = 40) {
+	return ctx.history
+		.filter((e) => e.concept === concept)
+		.slice(-max)
+		.map((e) => e.title);
+}
+
+// ─────────────────────────────────────────────────────────────────────────────
+// Concepts
+// ─────────────────────────────────────────────────────────────────────────────
+
+export async function createPiece(
+	concept: ConceptId,
+	ctx: PieceContext,
+): Promise<Piece> {
+	switch (concept) {
+		case "news":
+			return newsPiece(ctx);
+		case "masterpiece":
+			return masterpiecePiece(ctx);
+		case "movie":
+			return artPiece(ctx, movieLines(ctx));
+		case "weather":
+			return artPiece(ctx, await weatherLines(ctx));
+		case "microseason":
+			return artPiece(ctx, microSeasonLines(ctx));
+		case "onthisday":
+			return artPiece(ctx, await onThisDayLines(ctx));
+	}
+}
+
+async function newsPiece(ctx: PieceContext): Promise<Piece> {
+	const dateLabel = new Intl.DateTimeFormat("en-US", {
+		year: "numeric",
+		month: "short",
+		day: "2-digit",
+		timeZone: "UTC",
+	}).format(ctx.now);
+	logStatus(
+		`News: starting (date=${dateLabel}, prompt=${JSON.stringify(ctx.news.prompt)}, maxHeadlines=${ctx.news.maxHeadlines}, rssFeeds=${ctx.news.rssFeeds?.length ?? 0})`,
+	);
+	const news = await fetchDailyNews({
+		source: { prompt: ctx.news.prompt, rssFeeds: ctx.news.rssFeeds },
+		dateLabel,
+		maxHeadlines: ctx.news.maxHeadlines,
+		reporter: ctx.reporter,
+	});
+	logStatus(`News: received (${news.headlines.length} headlines)`);
+	return {
+		title: news.captionText,
+		captionText: news.captionText,
+		imagePrompt: news.imagePrompt,
+		files: {
+			"summary.txt": news.summary,
+			"concepts.txt": news.concepts.join("\n"),
+		},
+		details: { news, newsSources: news.sources },
+	};
+}
+
+// Painters whose styles survive a 6-colour e-ink panel.
+export const PAINTERS = [
+	{
+		name: "Utagawa Hiroshige",
+		hint: "ukiyo-e woodblock print: flat colour fields, bold outlines, graded sky bands",
+	},
+	{
+		name: "Katsushika Hokusai",
+		hint: "ukiyo-e woodblock print: dynamic line, Prussian blue, stylised waves and clouds",
+	},
+	{
+		name: "Kawase Hasui",
+		hint: "shin-hanga woodblock print: quiet, atmospheric, clean shapes",
+	},
+	{
+		name: "Georges Seurat",
+		hint: "pointillism: dots of pure colour, calm geometric composition",
+	},
+	{
+		name: "Vincent van Gogh",
+		hint: "post-impressionism: thick directional brushstrokes, vivid complementary colour",
+	},
+	{
+		name: "Alphonse Mucha",
+		hint: "art nouveau poster: ornamental borders, flowing lines, flat colour",
+	},
+	{
+		name: "Henri de Toulouse-Lautrec",
+		hint: "lithographic poster: flat colour, silhouettes, bold diagonals",
+	},
+	{
+		name: "Edward Hopper",
+		hint: "American realism: hard light and shadow shapes, empty space, clean geometry",
+	},
+	{
+		name: "Henri Matisse",
+		hint: "late paper cut-outs: bold flat organic shapes of pure colour",
+	},
+	{
+		name: "Piet Mondrian",
+		hint: "De Stijl: black grid lines and primary colour blocks, the scene abstracted",
+	},
+	{
+		name: "Gustav Klimt",
+		hint: "golden phase: ornamental patterns, mosaic-like decoration",
+	},
+	{
+		name: "Félix Vallotton",
+		hint: "woodcut style: large flat black areas, crisp silhouettes, few colours",
+	},
+	{
+		name: "Albrecht Dürer",
+		hint: "engraving: fine black hatching on white, a few accent colours",
+	},
+	{
+		name: "Gustave Doré",
+		hint: "dramatic engraving: hatching, monumental scale, strong light",
+	},
+	{
+		name: "Pieter Bruegel the Elder",
+		hint: "panorama: many small figures, high horizon",
+	},
+	{
+		name: "Henri Rousseau",
+		hint: "naïve painting: layered flat foliage, crisp outlines, saturated greens",
+	},
+	{
+		name: "Edvard Munch",
+		hint: "expressionism: swirling lines, emotional colour, simplified forms",
+	},
+	{
+		name: "Paul Gauguin",
+		hint: "cloisonnism: flat bold colour areas with dark contours",
+	},
+	{
+		name: "Hilma af Klint",
+		hint: "spiritual abstraction: symmetric geometric shapes, symbolic colour",
+	},
+	{
+		name: "René Magritte",
+		hint: "surrealism: smooth clean painting, uncanny juxtapositions, clear skies",
+	},
+	{
+		name: "Claude Monet",
+		hint: "impressionism: broken strokes of light colour, forms kept bold and simple",
+	},
+] as const;
+
+const WOODBLOCK_ARTISTS = [
+	"Utagawa Hiroshige",
+	"Katsushika Hokusai",
+	"Kawase Hasui",
+	"Yoshida Hiroshi",
+	"Ohara Koson",
+	"Tsuchiya Koitsu",
+] as const;
+
+function pick<T>(items: readonly T[]): T {
+	return items[Math.floor(Math.random() * items.length)] as T;
+}
+
+function listOrNone(items: string[]) {
+	return items.length > 0 ? items.join("; ") : "(none)";
+}
+
+function movieLines(ctx: PieceContext): string[] {
+	const painter = pick(PAINTERS);
+	const decade = 1930 + 10 * Math.floor(Math.random() * 10);
+	return [
+		`Concept: a famous, instantly recognisable scene from a well-known film released in the ${decade}s, re-imagined as if painted by ${painter.name} (${painter.hint}).`,
+		`Choose the film and the scene yourself; prefer a scene that suits the ${ctx.edition}.`,
+		`Evoke the scene through setting, composition, costume, props and colour. Figures are painted in the artist's manner, not as photo-real likenesses of actors.`,
+		`Do not pick any of these recently shown films: ${listOrNone(recentTitles(ctx, "movie"))}.`,
+		`Title format: "<Film> (<year>)". Caption format: "<Film> (<year>), after ${painter.name}".`,
+	];
+}
+
+function describeWeatherCode(code: number): string {
+	if (code === 0) return "clear sky";
+	if (code === 1) return "mainly clear";
+	if (code === 2) return "partly cloudy";
+	if (code === 3) return "overcast";
+	if (code === 45 || code === 48) return "fog";
+	if (code >= 51 && code <= 57) return "drizzle";
+	if (code >= 61 && code <= 67) return "rain";
+	if (code >= 71 && code <= 77) return "snow";
+	if (code >= 80 && code <= 82) return "rain showers";
+	if (code >= 85 && code <= 86) return "snow showers";
+	if (code >= 95) return "thunderstorm";
+	return `WMO weather code ${code}`;
+}
+
+type OpenMeteoDaily = {
+	daily: {
+		time: string[];
+		weather_code: number[];
+		temperature_2m_max: number[];
+		temperature_2m_min: number[];
+		precipitation_sum: number[];
+		wind_speed_10m_max: number[];
+	};
+};
+
+async function weatherLines(ctx: PieceContext): Promise<string[]> {
+	const lat = process.env.ART_LATITUDE;
+	const lon = process.env.ART_LONGITUDE;
+	const place =
+		process.env.ART_PLACE ??
+		`the area around latitude ${lat}, longitude ${lon}`;
+	// The evening piece previews tomorrow.
+	const i = ctx.edition === "morning" ? 0 : 1;
+	const { daily: d } = await getJson<OpenMeteoDaily>(
+		`https://api.open-meteo.com/v1/forecast?latitude=${lat}&longitude=${lon}` +
+			"&daily=weather_code,temperature_2m_max,temperature_2m_min,precipitation_sum,wind_speed_10m_max" +
+			"&timezone=auto&forecast_days=2",
+	);
+	const weekday = new Intl.DateTimeFormat("en-US", { weekday: "long" }).format(
+		new Date(`${d.time[i]}T12:00:00`),
+	);
+	const conditions = describeWeatherCode(d.weather_code[i] ?? -1);
+	const min = Math.round(d.temperature_2m_min[i] ?? 0);
+	const max = Math.round(d.temperature_2m_max[i] ?? 0);
+	return [
+		`Concept: the weather forecast for ${weekday} (${i === 0 ? "today" : "tomorrow"}) in ${place}, painted as a landscape.`,
+		`Forecast: ${conditions}, ${min} to ${max} °C, ${d.precipitation_sum[i]} mm precipitation, wind up to ${Math.round(d.wind_speed_10m_max[i] ?? 0)} km/h.`,
+		`Paint recognisable scenery typical of that place and season under exactly this weather.`,
+		`Choose the artist whose style best fits this weather from: ${PAINTERS.map((p) => p.name).join(", ")}.`,
+		`Vary the artist; recent weather pieces were: ${listOrNone(recentTitles(ctx, "weather", 10))}.`,
+		`Title format: "<weekday>, <conditions>, after <artist>". Caption format: "${weekday} · ${conditions} · ${min}–${max} °C".`,
+	];
+}
+
+function microSeasonLines(ctx: PieceContext): string[] {
+	const { season, next } = microSeasonFor(ctx.now);
+	const fmt = new Intl.DateTimeFormat("en-US", {
+		month: "short",
+		day: "numeric",
+	});
+	const year = ctx.now.getFullYear();
+	const from = fmt.format(new Date(year, season.start[0] - 1, season.start[1]));
+	// Day 0 of a month is the last day of the previous one.
+	const to = fmt.format(new Date(year, next.start[0] - 1, next.start[1] - 1));
+	const artist = pick(WOODBLOCK_ARTISTS);
+	return [
+		`Concept: the current Japanese micro-season (one of the 72 kō), "${season.english}" (${season.romaji}), ${from} – ${to}.`,
+		`Paint it as a Japanese woodblock print in the manner of ${artist}: a ${ctx.edition === "morning" ? "dawn or morning" : "dusk or night"} scene that shows the micro-season's image, literally and poetically.`,
+		`Title format: "${season.english}, after ${artist}". Caption format: "${season.english} · ${from} – ${to}".`,
+	];
+}
+
+type OnThisDay = { selected: { year: number; text: string }[] };
+
+async function onThisDayLines(ctx: PieceContext): Promise<string[]> {
+	const mm = String(ctx.now.getMonth() + 1).padStart(2, "0");
+	const dd = String(ctx.now.getDate()).padStart(2, "0");
+	const data = await getJson<OnThisDay>(
+		`https://en.wikipedia.org/api/rest_v1/feed/onthisday/selected/${mm}/${dd}`,
+	);
+	const monthDay = new Intl.DateTimeFormat("en-US", {
+		month: "long",
+		day: "numeric",
+	}).format(ctx.now);
+	return [
+		`Concept: something that happened on this day (${monthDay}) in history.`,
+		`Pick the most paintable event from this list that is not grim (skip wars, disasters, deaths, crimes and contested politics):`,
+		...data.selected.slice(0, 25).map((e) => `- ${e.year}: ${e.text}`),
+		`Paint it in the style of a notable artist from the event's own era and region (for recent events, a fitting modern artist).`,
+		`Title format: "<event in a few words> (<year>)". Caption format: "${monthDay}, <year> · <event in a few words>, after <artist>".`,
+	];
+}
+
+function orientationOf(size: PieceContext["size"]) {
+	if (!size) return "rectangular";
+	if (size.width > size.height) return "landscape";
+	return size.width < size.height ? "portrait" : "square";
+}
+
+/** Shared rules for every generated art concept; `lines` describes the concept. */
+async function artPiece(ctx: PieceContext, lines: string[]): Promise<Piece> {
+	const orientation = orientationOf(ctx.size);
+	const ratio = ctx.size ? ` (${closestAspectRatio(ctx.size)})` : "";
+	const longDate = new Intl.DateTimeFormat("en-US", {
+		weekday: "long",
+		year: "numeric",
+		month: "long",
+		day: "numeric",
+	}).format(ctx.now);
+	const mood =
+		ctx.edition === "morning"
+			? "bright, fresh morning light; uplifting"
+			: "calm, quiet evening or night; restful";
+
+	const prompt = [
+		`You curate a one-artwork home gallery: a ${orientation} colour e-ink canvas in a bedroom.`,
+		`Today is ${longDate}. This is the ${ctx.edition} piece.`,
+		``,
+		...lines,
+		``,
+		`Write:`,
+		`- title: following the title format above.`,
+		ctx.caption
+			? `- captionText: following the caption format above, at most ~12 words.`
+			: `- captionText: an empty string.`,
+		`- imagePrompt: a detailed prompt for ONE finished artwork, written for an image model.`,
+		``,
+		`The imagePrompt must:`,
+		`- Name the artist and describe the technique, so the style is unmistakable.`,
+		`- Suit a 6-colour e-ink panel (black, white, red, yellow, blue, green, dithered): flat areas of clear colour, bold outlines, strong contrast, simple shapes. Avoid soft gradients, fine texture, tiny details and large muddy brown or grey areas (pure black is fine).`,
+		`- Compose for a ${orientation} canvas${ratio}, with nothing important near the outer edges.`,
+		`- Set the mood: ${mood}.`,
+		`- Stay bedroom-appropriate: nothing violent, gory, frightening or sexual.`,
+		`- Not depict a frame, screen, poster, mockup, wall or museum: paint the scene itself, edge to edge.`,
+		ctx.caption
+			? `- Ask for the captionText as small, tasteful, legible text in the bottom-right corner, well inside the edges.`
+			: `- State that the image contains no text, letters, numbers or signatures.`,
+		``,
+		`Return JSON matching the schema exactly.`,
+	].join("\n");
+
+	const brief = await generateArtBrief({ prompt, reporter: ctx.reporter });
+	return {
+		title: brief.title,
+		captionText: ctx.caption ? brief.captionText : undefined,
+		imagePrompt: brief.imagePrompt,
+		files: { "brief-prompt.txt": prompt },
+	};
+}
+
+type MetObject = {
+	objectID: number;
+	isPublicDomain: boolean;
+	primaryImage: string;
+	title: string;
+	artistDisplayName: string;
+	objectDate: string;
+	objectURL: string;
+	measurements?: {
+		elementName: string;
+		elementMeasurements?: { Height?: number; Width?: number };
+	}[];
+};
+
+const MET_API = "https://collectionapi.metmuseum.org/public/collection";
+
+/** A real public-domain painting from the Met's European Paintings highlights. */
+async function masterpiecePiece(ctx: PieceContext): Promise<Piece> {
+	const { objectIDs } = await getJson<{ objectIDs: number[] }>(
+		`${MET_API}/v1.1/search?hasImages=true&isHighlight=true&departmentId=11&q=*&limit=500`,
+	);
+	const shown = new Set(recentTitles(ctx, "masterpiece", MAX_HISTORY));
+
+	for (let attempt = 0; attempt < 8; attempt++) {
+		const o = await getJson<MetObject>(
+			`${MET_API}/v1/objects/${pick(objectIDs)}`,
+		);
+		const title = `${o.title}, ${o.artistDisplayName || "unknown artist"}${o.objectDate ? ` (${o.objectDate})` : ""}`;
+		const overall = o.measurements?.find(
+			(m) => m.elementName === "Overall",
+		)?.elementMeasurements;
+		const wrongShape =
+			ctx.size &&
+			overall?.Width &&
+			overall.Height &&
+			overall.Width > overall.Height !== ctx.size.width > ctx.size.height;
+		if (
+			!o.isPublicDomain ||
+			!o.primaryImage ||
+			shown.has(title) ||
+			wrongShape
+		) {
+			continue;
+		}
+
+		logStatus(`Masterpiece: downloading ${o.primaryImage}`);
+		const res = await fetch(o.primaryImage, {
+			signal: AbortSignal.timeout(120_000),
+		});
+		const mediaType = res.headers.get("content-type") ?? "";
+		if (!res.ok || !mediaType.startsWith("image/")) {
+			throw new Error(
+				`Downloading ${o.primaryImage} failed: HTTP ${res.status}`,
+			);
+		}
+		return {
+			title,
+			image: { file: new Uint8Array(await res.arrayBuffer()), mediaType },
+			details: {
+				met: {
+					objectID: o.objectID,
+					title: o.title,
+					artist: o.artistDisplayName,
+					date: o.objectDate,
+					url: o.objectURL,
+					image: o.primaryImage,
+				},
+			},
+		};
+	}
+	throw new Error("No suitable Met painting found in this batch; try again");
+}
+
+async function getJson<T>(url: string): Promise<T> {
+	const res = await fetch(url, {
+		headers: { "User-Agent": "the-ink-press/0.1", Accept: "application/json" },
+		signal: AbortSignal.timeout(30_000),
+	});
+	if (!res.ok) throw new Error(`GET ${url} failed: HTTP ${res.status}`);
+	return (await res.json()) as T;
+}

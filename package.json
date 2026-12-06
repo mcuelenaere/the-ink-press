@@ -2,7 +2,7 @@
 	"name": "the-ink-press",
 	"version": "0.3.1",
 	"private": true,
-	"description": "Daily news -> summary -> image prompt -> generated image (CLI).",
+	"description": "Daily generated art for e-ink displays: news, film scenes, weather, micro-seasons, history and museum masterpieces.",
 	"bin": {
 		"the-ink-press": "./dist/index.js"
 	},
@@ -12,6 +12,7 @@
 		"compile": "bun build src/index.ts --compile --minify-whitespace --minify-syntax --sourcemap=inline --outfile=dist/the-ink-press",
 		"start": "bun dist/index.js",
 		"typecheck": "tsc --noEmit",
+		"test": "bun test",
 		"lint": "biome check",
 		"format": "biome check --write"
 	},
