@@ -11,7 +11,7 @@ target. A scheduler outside this repo runs it, e.g. every morning and evening.
 | Concept | What you get |
 |---|---|
 | `news` (default) | Today's headlines from web search (+ RSS) summarised into one painting with a dated caption |
-| `movie` | A famous film scene re-imagined by a classic painter (Hiroshige, Hopper, Seurat, Mucha, ...) |
+| `movie` | A scene from a celebrated film, re-imagined by a classic painter (Hiroshige, Hopper, Seurat, Mucha, ...). Films are Best Picture and Palme d'Or winners (Wikidata) plus AFI's 100 Years...100 Movies (its Wikipedia table); the scene is chosen from the film's Wikipedia plot |
 | `weather` | The forecast for your location painted as a landscape (today in the morning, tomorrow in the evening). Needs `ART_LATITUDE`/`ART_LONGITUDE` |
 | `microseason` | The current one of Japan's 72 micro-seasons as a woodblock print |
 | `onthisday` | An event from today's date in history, painted by an artist of its era |

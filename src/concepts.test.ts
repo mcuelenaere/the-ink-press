@@ -5,6 +5,7 @@ import {
 	type HistoryEntry,
 	parseConcepts,
 	pickConcept,
+	plotSection,
 } from "./concepts";
 import { trimFlatBorder } from "./inkposter";
 import { MICRO_SEASONS, microSeasonFor } from "./microseasons";
@@ -86,4 +87,23 @@ test("border trim also handles RGB buffers", () => {
 		width: w,
 		height: h - 4,
 	});
+});
+
+test("plot extraction keeps the level-2 Plot section with its subsections", () => {
+	const extract = [
+		"Casablanca is a 1942 film.",
+		"",
+		"== Plot ==",
+		"Rick runs a nightclub.",
+		"=== Ending ===",
+		"Rick and Renault walk into the fog.",
+		"",
+		"== Cast ==",
+		"Humphrey Bogart as Rick",
+	].join("\n");
+	expect(plotSection(extract)).toBe(
+		"Rick runs a nightclub.\n=== Ending ===\nRick and Renault walk into the fog.",
+	);
+	expect(plotSection("== Synopsis ==\nA farm year.")).toBe("A farm year.");
+	expect(plotSection("== Cast ==\nNobody")).toBeUndefined();
 });
