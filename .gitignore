@@ -4,3 +4,4 @@ out/
 .env
 .idea/
 .inkposter-tokens.json
+*.bun-build
