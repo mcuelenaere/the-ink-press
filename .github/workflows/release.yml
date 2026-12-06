@@ -3,7 +3,7 @@ name: Release
 on:
   push:
     tags:
-      - 'v*'
+      - "v*"
 
 env:
   REGISTRY: ghcr.io
@@ -128,7 +128,7 @@ jobs:
       - name: Attest binaries
         uses: actions/attest-build-provenance@v4
         with:
-          subject-path: 'binaries/*'
+          subject-path: "binaries/*"
 
       - name: Upload binaries to GitHub Release
         uses: softprops/action-gh-release@v3
