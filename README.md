@@ -15,7 +15,7 @@ target. A scheduler outside this repo runs it, e.g. every morning and evening.
 | `weather` | The forecast for your location painted as a landscape (today in the morning, tomorrow in the evening). Needs `ART_LATITUDE`/`ART_LONGITUDE` |
 | `microseason` | The current one of Japan's 72 micro-seasons as a woodblock print |
 | `onthisday` | An event from today's date in history, painted by an artist of its era |
-| `masterpiece` | A real public-domain painting from the Met's European Paintings highlights (no AI); dark ones that turn to mud on e-ink are skipped |
+| `masterpiece` | A real public-domain painting from the Met's painting highlights, all departments (no AI); dark ones that turn to mud on e-ink are skipped |
 
 `--concept` takes a comma-separated list and picks one at random per run,
 never the same as the previous run. `art` is shorthand for every concept except
