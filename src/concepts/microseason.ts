@@ -1,3 +1,6 @@
+import { artPiece, pick, WOODBLOCK_ARTISTS } from "./art";
+import type { Piece, PieceContext } from "./types";
+
 // The 72 Japanese micro-seasons (shichijūni kō), in calendar order from Jan 1.
 // Start dates are the usual approximations; the real ones drift by a day per year.
 
@@ -307,4 +310,26 @@ export function microSeasonFor(date: Date): {
 		season: MICRO_SEASONS[index],
 		next: MICRO_SEASONS[(index + 1) % MICRO_SEASONS.length],
 	};
+}
+
+function microSeasonLines(ctx: PieceContext): string[] {
+	const { season, next } = microSeasonFor(ctx.now);
+	const fmt = new Intl.DateTimeFormat("en-US", {
+		month: "short",
+		day: "numeric",
+	});
+	const year = ctx.now.getFullYear();
+	const from = fmt.format(new Date(year, season.start[0] - 1, season.start[1]));
+	// Day 0 of a month is the last day of the previous one.
+	const to = fmt.format(new Date(year, next.start[0] - 1, next.start[1] - 1));
+	const artist = pick(WOODBLOCK_ARTISTS);
+	return [
+		`Concept: the current Japanese micro-season (one of the 72 kō), "${season.english}" (${season.romaji}), ${from} – ${to}.`,
+		`Paint it as a Japanese woodblock print in the manner of ${artist}: a ${ctx.edition === "morning" ? "dawn or morning" : "dusk or night"} scene that shows the micro-season's image, literally and poetically.`,
+		`Title format: "${season.english}, after ${artist}". Caption format: "${season.english} · ${from} – ${to}".`,
+	];
+}
+
+export function microSeasonPiece(ctx: PieceContext): Promise<Piece> {
+	return artPiece(ctx, microSeasonLines(ctx));
 }

@@ -1,9 +1,9 @@
 // BLOOMIN8 E-Ink Canvas, driven through Home Assistant's `bloomin8_eink_canvas`
 // integration. The canvas sleeps on battery; Home Assistant can wake it.
 
-import { parseRotation, resizeCover } from "./inkposter";
-import { notConnected, type Target, wallSize } from "./targets";
-import { getRequiredEnv, logStatus, sleep } from "./utils";
+import { parseRotation, resizeCover } from "../image";
+import { getRequiredEnv, logStatus, sleep } from "../utils";
+import { notConnected, type Target, wallSize } from "./target";
 
 const DOMAIN = "bloomin8_eink_canvas";
 // Re-used every run so the canvas's storage doesn't fill up.
