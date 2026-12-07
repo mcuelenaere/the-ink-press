@@ -1,6 +1,6 @@
 {
 	"name": "the-ink-press",
-	"version": "0.3.1",
+	"version": "0.4.0",
 	"private": true,
 	"description": "Daily generated art for e-ink displays: news, film scenes, weather, micro-seasons, history and museum masterpieces.",
 	"bin": {
