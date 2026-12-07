@@ -18,7 +18,7 @@
 	},
 	"dependencies": {
 		"@ai-sdk/google": "^4.0.132",
-		"@ai-sdk/openai": "^4.0.129",
+		"@ai-sdk/openai": "^4.0.130",
 		"@napi-rs/image": "^1.16.0",
 		"ai": "^7.1.1",
 		"commander": "^15.1.0",
