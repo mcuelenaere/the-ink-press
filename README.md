@@ -8,14 +8,18 @@ target. A scheduler outside this repo runs it, e.g. every morning and evening.
 
 ## Concepts
 
-| Concept | What you get |
-|---|---|
-| `news` (default) | Today's headlines from web search (+ RSS) summarised into one painting with a dated caption |
-| `movie` | A scene from a celebrated film, re-imagined by a classic painter (Hiroshige, Hopper, Seurat, Mucha, ...). Films are Best Picture and Palme d'Or winners (Wikidata) plus AFI's 100 Years...100 Movies (its Wikipedia table); the scene is chosen from the film's Wikipedia plot |
-| `weather` | The forecast for your location painted as a landscape (today in the morning, tomorrow in the evening). Needs `ART_LATITUDE`/`ART_LONGITUDE` |
-| `microseason` | The current one of Japan's 72 micro-seasons as a woodblock print |
-| `onthisday` | An event from today's date in history, painted by an artist of its era |
-| `masterpiece` | A real public-domain painting from the Met's painting highlights, all departments (no AI); dark ones that turn to mud on e-ink are skipped |
+| Concept          | What you get                                                                                            |
+| ---------------- | ------------------------------------------------------------------------------------------------------- |
+| `news` (default) | Today's headlines (web search + RSS) summarised into one painting                                       |
+| `movie`          | A scene from a celebrated film, re-imagined by a classic painter (Hiroshige, Hopper, Mucha, ...)        |
+| `weather`        | Today's (morning) or tomorrow's (evening) forecast as a landscape; needs `ART_LATITUDE`/`ART_LONGITUDE` |
+| `microseason`    | The current one of Japan's 72 micro-seasons as a woodblock print                                        |
+| `onthisday`      | An event from today's date in history, painted by an artist of its era                                  |
+| `masterpiece`    | A real public-domain painting from the Met's highlights (no AI), skipping dark ones                     |
+
+Movie films are Best Picture and Palme d'Or winners (Wikidata) plus AFI's 100
+Years...100 Movies (from its Wikipedia table); the scene is chosen from the
+film's Wikipedia plot.
 
 `--concept` takes a comma-separated list and picks one at random per run,
 never the same as the previous run. `art` is shorthand for every concept except
@@ -30,10 +34,10 @@ time; set `TZ` in containers).
 
 ## Targets
 
-| Target | Display |
-|---|---|
-| `inkposter` (default) | Inkposter frame, through Inkposter's cloud API |
-| `bloomin8` | BLOOMIN8 E-Ink Canvas, through Home Assistant's `bloomin8_eink_canvas` integration |
+| Target                | Display                                                                            |
+| --------------------- | ---------------------------------------------------------------------------------- |
+| `inkposter` (default) | Inkposter frame, through Inkposter's cloud API                                     |
+| `bloomin8`            | BLOOMIN8 E-Ink Canvas, through Home Assistant's `bloomin8_eink_canvas` integration |
 
 Credentials are only needed with `--upload`, and are checked before anything is
 generated. Several displays of the same type: run once per display with
@@ -106,6 +110,7 @@ web search and Gemini Google Search in parallel, plus any RSS feeds.
 ## Output
 
 Each run writes to `./out/<timestamp>/`:
+
 - `manifest.json`: concept, target, title, caption, sources, prompts, delivery status
 - `caption.txt`, `image-prompt.txt` (generated pieces), `summary.txt` and `concepts.txt` (news), `brief-prompt.txt` (art)
 - `image.<ext>`: the generated or downloaded image, before resizing for the display
