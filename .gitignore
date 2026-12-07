@@ -5,3 +5,4 @@ out/
 .idea/
 .inkposter-tokens.json
 *.bun-build
+.art-history.json

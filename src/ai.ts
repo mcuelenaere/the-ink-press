@@ -1,4 +1,5 @@
-import { gateway, Output, streamText, zodSchema } from "ai";
+import { ResizeFit, Transformer } from "@napi-rs/image";
+import { gateway, generateText, Output, streamText, zodSchema } from "ai";
 import { z } from "zod";
 
 import { logLlmStream, toOneLineJson } from "./ai-utils";
@@ -7,6 +8,7 @@ import {
 	GEMINI_HEADLINES_MODEL,
 	HEADLINES_MODEL,
 	IMAGE_MODEL,
+	VISION_MODEL,
 } from "./models";
 import type { NewsHeadline } from "./news/types";
 import { getReporter, type Reporter } from "./reporting";
@@ -122,15 +124,80 @@ export async function generateDailyBrief(options: {
 	return out;
 }
 
+const ArtBriefSchema = z.object({
+	title: z.string().min(1),
+	captionText: z.string(),
+	imagePrompt: z.string().min(1),
+});
+
+export type ArtBrief = z.infer<typeof ArtBriefSchema>;
+
+/** One structured LLM call that turns a concept's context into an image prompt. */
+export async function generateArtBrief(options: {
+	prompt: string;
+	reporter?: Reporter;
+}): Promise<ArtBrief> {
+	const report = getReporter(options.reporter);
+	const startedAt = Date.now();
+
+	report(`ART BRIEF: streaming start (model=gateway:${HEADLINES_MODEL})`);
+	const result = await streamText({
+		model: gateway(HEADLINES_MODEL),
+		output: Output.object({
+			schema: zodSchema(ArtBriefSchema),
+			name: "ArtBrief",
+			description: "Title, caption text and image prompt for one artwork.",
+		}),
+		prompt: options.prompt,
+	});
+
+	await logLlmStream(report, result.stream, "ART BRIEF");
+
+	const out = await result.output;
+	report(`ART BRIEF: done (ms=${Date.now() - startedAt})`);
+	return out;
+}
+
+const ASPECT_RATIOS = [
+	"1:1",
+	"2:3",
+	"3:2",
+	"3:4",
+	"4:3",
+	"4:5",
+	"5:4",
+	"9:16",
+	"16:9",
+	"21:9",
+] as const;
+
+export type AspectRatio = (typeof ASPECT_RATIOS)[number];
+
+/** The supported aspect ratio closest to the given size (compared in log space). */
+export function closestAspectRatio(size: {
+	width: number;
+	height: number;
+}): AspectRatio {
+	const target = Math.log(size.width / size.height);
+	const distance = (ratio: AspectRatio) => {
+		const [w, h] = ratio.split(":").map(Number) as [number, number];
+		return Math.abs(Math.log(w / h) - target);
+	};
+	return ASPECT_RATIOS.reduce((best, r) =>
+		distance(r) < distance(best) ? r : best,
+	);
+}
+
 export async function generateImage(options: {
 	imagePrompt: string;
 	captionText?: string;
+	aspectRatio?: AspectRatio;
 	reporter?: Reporter;
 }): Promise<{
 	image?: { file: Uint8Array; mediaType: string };
 	rawText: string;
 }> {
-	const { imagePrompt, captionText, reporter } = options;
+	const { imagePrompt, captionText, aspectRatio, reporter } = options;
 	const report = reporter?.info ?? (() => {});
 	const startedAt = Date.now();
 
@@ -142,14 +209,18 @@ export async function generateImage(options: {
 			google: {
 				responseModalities: ["IMAGE"],
 				thinkingConfig: { thinkingLevel: "high" },
+				...(aspectRatio
+					? { imageConfig: { aspectRatio, imageSize: "2K" } }
+					: {}),
 			},
 		},
 		prompt: [
 			`Generate exactly one image based on this prompt.`,
 			`Do not return any additional text unless necessary.`,
 			captionText
-				? `Ensure the image includes this exact short text (legible): ${captionText}`
+				? `Paint this exact short text, small and legible, into the scene itself near the bottom (not on a separate strip, border, banner or label): ${captionText}`
 				: "",
+			aspectRatio ? `The image must have a ${aspectRatio} aspect ratio.` : "",
 			``,
 			imagePrompt,
 		].join("\n"),
@@ -173,4 +244,50 @@ export async function generateImage(options: {
 			: undefined,
 		rawText: await result.text,
 	};
+}
+
+const FramingSchema = z.object({
+	framed: z.boolean(),
+	reason: z.string(),
+});
+
+/**
+ * Asks a vision model whether a generated painting sits inside a drawn border, mat
+ * or caption strip. Pixel statistics can't tell such a strip from a plain sky,
+ * wall or tabletop in the scene; a model can.
+ */
+export async function checkFraming(
+	image: { file: Uint8Array },
+	reporter?: Reporter,
+): Promise<z.infer<typeof FramingSchema>> {
+	const report = getReporter(reporter);
+	const small = await new Transformer(image.file)
+		.resize({ width: 768, fit: ResizeFit.Inside })
+		.jpeg(85);
+	const { output } = await generateText({
+		model: gateway(VISION_MODEL),
+		output: Output.object({
+			schema: zodSchema(FramingSchema),
+			name: "Framing",
+		}),
+		messages: [
+			{
+				role: "user",
+				content: [
+					{
+						type: "text",
+						text: [
+							"This image should be a full-bleed painting: the scene fills the canvas to every edge, with any caption painted inside the scene.",
+							"framed = true if the painting instead has something that is not part of the scene along an edge: a border, frame, mat, margin, paper edge, or a plain band or strip (for example a strip under the picture that holds the caption).",
+							"Plain areas that belong to the scene (sky, fog, a wall, a tabletop, snow) do not count, even with the caption on them.",
+							"Give a one-sentence reason.",
+						].join("\n"),
+					},
+					{ type: "file", data: small, mediaType: "image/jpeg" },
+				],
+			},
+		],
+	});
+	report(`FRAMING: framed=${output.framed} (${output.reason})`);
+	return output;
 }

@@ -4,20 +4,35 @@ import { Command } from "commander";
 
 import {
 	CHATGPT_HEADLINES_MODEL,
+	checkFraming,
+	closestAspectRatio,
 	GEMINI_HEADLINES_MODEL,
 	generateImage,
 	HEADLINES_MODEL,
 	IMAGE_MODEL,
 } from "./ai";
-import { getInkposterConfig, InkposterAuth, uploadAndPoll } from "./inkposter";
-import { fetchDailyNews } from "./news";
+import {
+	availableConcepts,
+	CONCEPTS,
+	type ConceptId,
+	createPiece,
+	defaultEdition,
+	type Edition,
+	type HistoryEntry,
+	loadHistory,
+	needsAi,
+	parseConcepts,
+	pickConcept,
+	saveHistory,
+} from "./concepts";
+import { createTarget, TARGET_NAMES, type Target } from "./targets";
 import {
 	fileExtensionFromMediaType,
 	getRequiredEnv,
 	isoTimestampForPath,
 	logStatus,
 	mkdirp,
-	sleep,
+	retry,
 	writeJson,
 } from "./utils";
 
@@ -28,6 +43,10 @@ type CliOptions = {
 	noImage: boolean;
 	upload: boolean;
 	rssFeeds: string[];
+	concepts: ConceptId[];
+	target: string;
+	edition?: Edition;
+	caption: boolean;
 };
 
 function collectRssFeeds(value: string, previous: string[]) {
@@ -70,31 +89,50 @@ function parseCliArgs(argv: string[]): CliOptions {
 	program
 		.name("the-ink-press")
 		.description(
-			"Daily news -> summary -> image prompt -> generated image (CLI).",
+			"Daily generated art for e-ink displays: pick a concept (news, film scenes, weather, ...), paint it, send it to a display.",
 		)
 		.option(
+			"--concept <list>",
+			`What to show, comma-separated; one is picked at random per run (${CONCEPTS.join(", ")}; "art" = all but news)`,
+			"news",
+		)
+		.option(
+			"--target <name>",
+			`Display to send to (${TARGET_NAMES.join(", ")})`,
+			"inkposter",
+		)
+		.option(
+			"--edition <edition>",
+			"morning or evening (default: by local time)",
+		)
+		.option("--no-caption", "No caption text in generated art (news keeps it)")
+		.option(
 			"--query <string>",
-			"Prompt for web search + daily brief summary",
+			"News: prompt for web search + daily brief summary",
 			"top news headlines today",
 		)
 		.option(
 			"--headlines <n>",
-			"Number of headlines to include",
+			"News: number of headlines to include",
 			(v) => Number(v),
 			10,
 		)
 		.option(
 			"--rss <url>",
-			"RSS feed URL (repeatable or comma-separated)",
+			"News: RSS feed URL (repeatable or comma-separated)",
 			collectRssFeeds,
 			[],
 		)
 		.option("--out <path>", "Output directory", "./out")
 		.option("--no-image", "Skip image generation (debug)")
-		.option("--upload", "Upload generated image to Inkposter", false)
+		.option("--upload", "Send the image to the target display", false)
 		.parse(argv);
 
 	const opts = program.opts<{
+		concept: string;
+		target: string;
+		edition?: string;
+		caption: boolean;
 		query: string;
 		headlines: number;
 		out: string;
@@ -113,6 +151,16 @@ function parseCliArgs(argv: string[]): CliOptions {
 		);
 	}
 
+	if (
+		opts.edition !== undefined &&
+		opts.edition !== "morning" &&
+		opts.edition !== "evening"
+	) {
+		throw new Error(
+			`--edition must be morning or evening (got: ${opts.edition})`,
+		);
+	}
+
 	const rssFeeds = normalizeRssFeeds(opts.rss);
 
 	return {
@@ -122,179 +170,184 @@ function parseCliArgs(argv: string[]): CliOptions {
 		noImage: !opts.image,
 		upload: opts.upload,
 		rssFeeds,
+		concepts: parseConcepts(opts.concept),
+		target: opts.target,
+		edition: opts.edition,
+		caption: opts.caption,
 	};
 }
 
-// AI calls live in src/ai.ts; helpers live in src/utils.ts.
+function errorInfo(err: unknown) {
+	return err instanceof Error
+		? { message: err.message, stack: err.stack }
+		: { message: String(err) };
+}
 
-async function runCycle(cli: CliOptions, inkposterAuth: InkposterAuth | null) {
+async function runCycle(
+	cli: CliOptions,
+	concept: ConceptId,
+	target: Target,
+	history: HistoryEntry[],
+) {
 	const startedAt = new Date();
-	const dateLabel = new Intl.DateTimeFormat("en-US", {
-		year: "numeric",
-		month: "short",
-		day: "2-digit",
-		timeZone: "UTC",
-	}).format(startedAt);
+	const edition = cli.edition ?? defaultEdition(startedAt);
+	const aspectRatio = target.size ? closestAspectRatio(target.size) : undefined;
+	const reporter = { info: (m: string) => logStatus(m) };
 
 	const runId = isoTimestampForPath(startedAt);
 	const runDir = path.resolve(cli.out, runId);
 	await mkdirp(runDir);
 
-	logStatus(`Cycle start (runId=${runId})`);
+	logStatus(
+		`Cycle start (runId=${runId}, concept=${concept}, target=${cli.target}, edition=${edition})`,
+	);
 	logStatus(`Preparing output dir: ${runDir}`);
-
-	const newsSourceConfig = {
-		prompt: cli.prompt,
-		rssFeeds: cli.rssFeeds.length > 0 ? cli.rssFeeds : undefined,
-	};
 
 	const manifest: Record<string, unknown> = {
 		runId,
 		startedAt: startedAt.toISOString(),
-		prompt: cli.prompt,
-		query: cli.prompt,
-		requestedHeadlineCount: cli.headlines,
-		rssFeeds: cli.rssFeeds.length > 0 ? cli.rssFeeds : undefined,
-		models: {
-			chatgptHeadlines: `gateway:${CHATGPT_HEADLINES_MODEL} (with openai.web_search)`,
-			geminiHeadlines: `gateway:${GEMINI_HEADLINES_MODEL} (with google.google_search)`,
-			brief: `gateway:${HEADLINES_MODEL}`,
-			image: cli.noImage ? null : `gateway:${IMAGE_MODEL}`,
-		},
+		concept,
+		target: cli.target,
+		edition,
+		aspectRatio,
+		...(concept === "news"
+			? {
+					prompt: cli.prompt,
+					query: cli.prompt,
+					requestedHeadlineCount: cli.headlines,
+					rssFeeds: cli.rssFeeds.length > 0 ? cli.rssFeeds : undefined,
+				}
+			: {}),
+		models: needsAi(concept)
+			? {
+					...(concept === "news"
+						? {
+								chatgptHeadlines: `gateway:${CHATGPT_HEADLINES_MODEL} (with openai.web_search)`,
+								geminiHeadlines: `gateway:${GEMINI_HEADLINES_MODEL} (with google.google_search)`,
+							}
+						: {}),
+					brief: `gateway:${HEADLINES_MODEL}`,
+					image: cli.noImage ? null : `gateway:${IMAGE_MODEL}`,
+				}
+			: undefined,
 	};
 
 	try {
-		logStatus(
-			`News: starting (date=${dateLabel}, prompt=${JSON.stringify(cli.prompt)}, maxHeadlines=${cli.headlines}, rssFeeds=${cli.rssFeeds.length})`,
-		);
-		const news = await fetchDailyNews({
-			source: newsSourceConfig,
-			dateLabel,
-			maxHeadlines: cli.headlines,
-			reporter: { info: (m) => logStatus(m) },
+		const piece = await createPiece(concept, {
+			now: startedAt,
+			edition,
+			caption: cli.caption,
+			size: target.size,
+			history,
+			news: {
+				prompt: cli.prompt,
+				rssFeeds: cli.rssFeeds.length > 0 ? cli.rssFeeds : undefined,
+				maxHeadlines: cli.headlines,
+			},
+			reporter,
 		});
-		logStatus(`News: received (${news.headlines.length} headlines)`);
+		logStatus(`Piece: ${piece.title}`);
+		Object.assign(manifest, piece.details, {
+			title: piece.title,
+			captionText: piece.captionText,
+		});
 
-		manifest.news = news;
-		manifest.newsSources = news.sources;
-
-		logStatus(`Writing summary + image prompt files...`);
-		await fs.promises.writeFile(
-			path.join(runDir, "summary.txt"),
-			`${news.summary}\n`,
-			"utf8",
-		);
-		await fs.promises.writeFile(
-			path.join(runDir, "caption.txt"),
-			`${news.captionText}\n`,
-			"utf8",
-		);
-		await fs.promises.writeFile(
-			path.join(runDir, "concepts.txt"),
-			`${news.concepts.join("\n")}\n`,
-			"utf8",
-		);
-		await fs.promises.writeFile(
-			path.join(runDir, "image-prompt.txt"),
-			`${news.imagePrompt}\n`,
-			"utf8",
-		);
+		logStatus(`Writing piece text files...`);
+		const textFiles: Record<string, string | undefined> = {
+			...piece.files,
+			"caption.txt": piece.captionText,
+			"image-prompt.txt": piece.imagePrompt,
+		};
+		for (const [name, text] of Object.entries(textFiles)) {
+			if (text === undefined) continue;
+			await fs.promises.writeFile(path.join(runDir, name), `${text}\n`, "utf8");
+		}
 
 		if (!cli.noImage) {
-			logStatus(`Image generation: starting (model=gateway:${IMAGE_MODEL})`);
-			const imageResult = await generateImage({
-				imagePrompt: news.imagePrompt,
-				captionText: news.captionText,
-				reporter: { info: (m) => logStatus(m) },
-			});
-			manifest.image = {
-				mediaType: imageResult.image?.mediaType ?? null,
-				hadImageFile: Boolean(imageResult.image),
-				modelText: imageResult.rawText?.slice(0, 4000) ?? "",
-			};
+			let image = piece.image;
+			if (!image && piece.imagePrompt) {
+				logStatus(
+					`Image generation: starting (model=gateway:${IMAGE_MODEL}, aspectRatio=${aspectRatio ?? "default"})`,
+				);
+				// The image model sometimes still draws a border or caption strip;
+				// regenerate up to twice when a vision check spots one.
+				let imageResult: Awaited<ReturnType<typeof generateImage>>;
+				for (let attempt = 1; ; attempt++) {
+					imageResult = await generateImage({
+						imagePrompt: piece.imagePrompt,
+						captionText: piece.captionText,
+						aspectRatio,
+						reporter,
+					});
+					if (!imageResult.image || attempt === 3) break;
+					const framing = await checkFraming(imageResult.image, reporter).catch(
+						(err) => {
+							logStatus(`Framing check failed, keeping the image: ${err}`);
+							return { framed: false, reason: "check failed" };
+						},
+					);
+					if (!framing.framed) break;
+					logStatus(
+						`Image generation: attempt ${attempt} has a drawn border or strip (${framing.reason}); regenerating`,
+					);
+				}
+				manifest.image = {
+					mediaType: imageResult.image?.mediaType ?? null,
+					hadImageFile: Boolean(imageResult.image),
+					modelText: imageResult.rawText?.slice(0, 4000) ?? "",
+				};
+				image = imageResult.image;
+				if (!image) {
+					logStatus(
+						`Image generation: no image file returned; writing debug file`,
+					);
+					await fs.promises.writeFile(
+						path.join(runDir, "image-generation.txt"),
+						`No image file was returned.\n\nModel text output:\n${imageResult.rawText}\n`,
+						"utf8",
+					);
+				}
+			}
 
-			if (imageResult.image) {
-				const ext = fileExtensionFromMediaType(imageResult.image.mediaType);
+			if (image) {
+				const ext = fileExtensionFromMediaType(image.mediaType);
 				const outPath = path.join(runDir, `image.${ext}`);
 				logStatus(
-					`Writing image file: ${path.basename(outPath)} (${imageResult.image.mediaType}, ${imageResult.image.file.byteLength} bytes)`,
+					`Writing image file: ${path.basename(outPath)} (${image.mediaType}, ${image.file.byteLength} bytes)`,
 				);
-				await fs.promises.writeFile(outPath, imageResult.image.file);
+				await fs.promises.writeFile(outPath, image.file);
 				manifest.image = {
 					...(manifest.image as object),
+					mediaType: image.mediaType,
 					file: path.basename(outPath),
 				};
+				saveHistory(history, {
+					at: startedAt.toISOString(),
+					concept,
+					title: piece.title,
+				});
 
-				// Upload to Inkposter if requested
-				if (cli.upload && inkposterAuth) {
-					logStatus(`Inkposter upload: starting`);
-					const maxRetries = 5;
-					let lastError: unknown;
-					for (let attempt = 1; attempt <= maxRetries; attempt++) {
-						try {
-							const uploadResult = await uploadAndPoll(
-								inkposterAuth,
-								imageResult.image.file,
-							);
-							manifest.inkposter = {
-								uploaded: true,
-								queueId: uploadResult.convertResponse.queueId,
-								resize: {
-									originalSize: `${uploadResult.resize.originalWidth}x${uploadResult.resize.originalHeight}`,
-									targetSize: `${uploadResult.resize.targetWidth}x${uploadResult.resize.targetHeight}`,
-									frameModel: inkposterAuth.config.frameModel,
-								},
-								poll: {
-									attempts: uploadResult.poll.attempts,
-									elapsedMs: uploadResult.poll.elapsedMs,
-									finalStatus: uploadResult.poll.finalResponse.status,
-									finalMessage: uploadResult.poll.finalResponse.message ?? null,
-									finalItem: uploadResult.poll.finalResponse.item ?? null,
-								},
-							};
-							logStatus(
-								`Inkposter upload: complete (status=${uploadResult.poll.finalResponse.status})`,
-							);
-							lastError = undefined;
-							break;
-						} catch (err) {
-							lastError = err;
-							logStatus(
-								`Inkposter upload: attempt ${attempt}/${maxRetries} failed: ${err instanceof Error ? err.message : String(err)}`,
-							);
-							if (attempt < maxRetries) {
-								const retryDelaySec = 30;
-								logStatus(`Inkposter upload: retrying in ${retryDelaySec}s...`);
-								await sleep(retryDelaySec * 1000);
-							}
-						}
-					}
-					if (lastError) {
-						logStatus(
-							`Inkposter upload: giving up after ${maxRetries} attempts`,
-						);
-						manifest.inkposter = {
+				if (cli.upload) {
+					const label = `Delivery (${cli.target})`;
+					logStatus(`${label}: starting`);
+					const file = image.file;
+					try {
+						const details = await retry(label, () => target.show(file));
+						manifest.delivery = {
+							target: cli.target,
+							uploaded: true,
+							...details,
+						};
+						logStatus(`${label}: complete`);
+					} catch (err) {
+						logStatus(`${label}: giving up`);
+						manifest.delivery = {
+							target: cli.target,
 							uploaded: false,
-							error:
-								lastError instanceof Error
-									? {
-											message: lastError.message,
-											stack: lastError.stack,
-										}
-									: { message: String(lastError) },
-							attempts: maxRetries,
+							error: errorInfo(err),
 						};
 					}
 				}
-			} else {
-				logStatus(
-					`Image generation: no image file returned; writing debug file`,
-				);
-				await fs.promises.writeFile(
-					path.join(runDir, "image-generation.txt"),
-					`No image file was returned.\n\nModel text output:\n${imageResult.rawText}\n`,
-					"utf8",
-				);
 			}
 		}
 
@@ -304,10 +357,7 @@ async function runCycle(cli: CliOptions, inkposterAuth: InkposterAuth | null) {
 	} catch (err) {
 		manifest.finishedAt = new Date().toISOString();
 		manifest.status = "error";
-		manifest.error =
-			err instanceof Error
-				? { message: err.message, stack: err.stack }
-				: { message: String(err) };
+		manifest.error = errorInfo(err);
 		logStatus(`Cycle done (error)`);
 		throw err;
 	} finally {
@@ -321,22 +371,21 @@ async function runCycle(cli: CliOptions, inkposterAuth: InkposterAuth | null) {
 
 async function main() {
 	const cli = parseCliArgs(process.argv);
-	// Used for both the OpenAI+web_search step and the Gemini image step.
-	getRequiredEnv("AI_GATEWAY_API_KEY");
+	const history = loadHistory();
+	const concept = pickConcept(availableConcepts(cli.concepts), history);
+	// Used for the LLM brief steps and the Gemini image step.
+	if (needsAi(concept)) getRequiredEnv("AI_GATEWAY_API_KEY");
 
-	// Create Inkposter auth once so refreshed tokens persist across cycles.
-	// This performs a login (or loads persisted tokens) on first run.
-	let inkposterAuth: InkposterAuth | null = null;
-	if (cli.upload) {
-		inkposterAuth = await InkposterAuth.create(getInkposterConfig());
-	}
+	// Connect to the display first (e.g. Inkposter login) so bad credentials
+	// fail before anything is generated.
+	const target = await createTarget(cli.target, cli.upload);
 
 	// eslint-disable-next-line no-console
 	console.log(
-		`the-ink-press starting (headlines=${cli.headlines}, noImage=${cli.noImage}, upload=${cli.upload})`,
+		`the-ink-press starting (concept=${concept}, target=${cli.target}, noImage=${cli.noImage}, upload=${cli.upload})`,
 	);
 
-	await runCycle(cli, inkposterAuth);
+	await runCycle(cli, concept, target, history);
 }
 
 main().catch((err) => {

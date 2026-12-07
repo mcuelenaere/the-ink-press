@@ -1,25 +1,20 @@
 import crypto from "node:crypto";
 import fs from "node:fs";
 import {
-	compressJpeg,
-	Orientation,
-	ResizeFit,
-	Transformer,
-} from "@napi-rs/image";
-import { getRequiredEnv, logStatus, sleep } from "./utils";
+	type FrameResolution,
+	parseRotation,
+	type ResizeResult,
+	type RotationAngle,
+	resizeCover,
+} from "../image";
+import { getRequiredEnv, logStatus, sleep } from "../utils";
+import { notConnected, type Target, wallSize } from "./target";
 
 // ─────────────────────────────────────────────────────────────────────────────
 // Types
 // ─────────────────────────────────────────────────────────────────────────────
 
 export type FrameModel = "Frame_13_3" | "Frame_28_5" | "Frame_31_5";
-
-export type FrameResolution = {
-	width: number;
-	height: number;
-};
-
-export type RotationAngle = 0 | 90 | 180 | 270;
 
 export type InkposterConfig = {
 	email: string;
@@ -44,15 +39,6 @@ export type PollResult = {
 	attempts: number;
 	elapsedMs: number;
 	finalResponse: IsConvertedResponse;
-};
-
-export type ResizeResult = {
-	resizedBytes: Uint8Array;
-	mediaType: string;
-	originalWidth: number;
-	originalHeight: number;
-	targetWidth: number;
-	targetHeight: number;
 };
 
 export type UploadResult = {
@@ -114,7 +100,7 @@ const FRAME_RESOLUTIONS: Record<FrameModel, FrameResolution> = {
 // Config
 // ─────────────────────────────────────────────────────────────────────────────
 
-function parseFrameModel(value: string): FrameModel {
+export function parseFrameModel(value: string): FrameModel {
 	const normalized = value.trim();
 	if (normalized === "Frame_13_3" || normalized === "13.3") return "Frame_13_3";
 	if (normalized === "Frame_28_5" || normalized === "28.5") return "Frame_28_5";
@@ -125,22 +111,13 @@ function parseFrameModel(value: string): FrameModel {
 	);
 }
 
-function parseRotation(value: string | undefined): RotationAngle {
-	if (!value) return 0;
-	const num = parseInt(value.trim(), 10);
-	if (num === 0 || num === 90 || num === 180 || num === 270) return num;
-	throw new Error(
-		`Invalid INKPOSTER_ROTATE: "${value}". Valid values: 0, 90, 180, 270`,
-	);
-}
-
 export function getInkposterConfig(): InkposterConfig {
 	return {
 		email: getRequiredEnv("INKPOSTER_EMAIL"),
 		password: getRequiredEnv("INKPOSTER_PASSWORD"),
 		frameUuid: getRequiredEnv("INKPOSTER_FRAME_UUID"),
 		frameModel: parseFrameModel(getRequiredEnv("INKPOSTER_FRAME_MODEL")),
-		rotate: parseRotation(process.env.INKPOSTER_ROTATE),
+		rotate: parseRotation(process.env.INKPOSTER_ROTATE, "INKPOSTER_ROTATE"),
 	};
 }
 
@@ -462,92 +439,20 @@ function filenameFromMediaType(mediaType: string): string {
 	return "userimage.jpg";
 }
 
-function rotationAngleToOrientation(
-	angle: RotationAngle,
-): Orientation | undefined {
-	switch (angle) {
-		case 0:
-			return undefined; // No rotation
-		case 90:
-			return Orientation.Rotate90Cw;
-		case 180:
-			return Orientation.Rotate180;
-		case 270:
-			return Orientation.Rotate270Cw;
-	}
-}
-
 // ─────────────────────────────────────────────────────────────────────────────
 // Image Resizing
 // ─────────────────────────────────────────────────────────────────────────────
 
 /**
  * Resize an image to fit the target frame's resolution.
- * Uses cover fit (fills the frame, cropping if needed) to ensure exact dimensions.
  * Converts to JPEG for optimal compatibility with the Inkposter API.
- *
- * @param imageBytes - The original image bytes
- * @param frameModel - Target frame model (determines resolution)
- * @param rotate - Rotation in degrees (0, 90, 180, 270).
  */
-export async function resizeImageForFrame(
+export function resizeImageForFrame(
 	imageBytes: Uint8Array,
 	frameModel: FrameModel,
 	rotate: RotationAngle = 0,
 ): Promise<ResizeResult> {
-	const resolution = FRAME_RESOLUTIONS[frameModel];
-
-	// Get original image metadata
-	const transformer = new Transformer(imageBytes);
-	const metadata = await transformer.metadata();
-	const originalWidth = metadata.width ?? 0;
-	const originalHeight = metadata.height ?? 0;
-
-	const rotateMsg = rotate !== 0 ? `, rotate ${rotate}°` : "";
-	logStatus(
-		`INKPOSTER: resizing image from ${originalWidth}x${originalHeight} ` +
-			`to ${resolution.width}x${resolution.height} for ${frameModel}${rotateMsg}`,
-	);
-
-	// Build the @napi-rs/image pipeline:
-	// 1. Apply rotation if specified
-	// 2. Resize with cover fit
-	// 3. Convert to JPEG with mozjpeg compression
-	let pipeline = new Transformer(imageBytes);
-
-	// Apply rotation if specified
-	const orientation = rotationAngleToOrientation(rotate);
-	if (orientation) {
-		pipeline = pipeline.rotate(orientation);
-	}
-
-	// Resize with cover fit and encode to JPEG
-	const jpegBuffer = await pipeline
-		.resize({
-			width: resolution.width,
-			height: resolution.height,
-			fit: ResizeFit.Cover,
-		})
-		.jpeg(100);
-
-	// Apply mozjpeg compression for better file size
-	const resizedBuffer = await compressJpeg(jpegBuffer, {
-		quality: 95,
-		optimizeScans: true,
-	});
-
-	logStatus(
-		`INKPOSTER: image resized (${resizedBuffer.byteLength} bytes, image/jpeg)`,
-	);
-
-	return {
-		resizedBytes: new Uint8Array(resizedBuffer),
-		mediaType: "image/jpeg",
-		originalWidth,
-		originalHeight,
-		targetWidth: resolution.width,
-		targetHeight: resolution.height,
-	};
+	return resizeCover(imageBytes, FRAME_RESOLUTIONS[frameModel], rotate);
 }
 
 // ─────────────────────────────────────────────────────────────────────────────
@@ -705,4 +610,43 @@ export async function uploadAndPoll(
 	const poll = await pollIsConverted(auth, convertResponse.queueId);
 
 	return { convertResponse, poll, resize };
+}
+
+// ─────────────────────────────────────────────────────────────────────────────
+// Target
+// ─────────────────────────────────────────────────────────────────────────────
+
+export async function createInkposterTarget(connect: boolean): Promise<Target> {
+	const model = process.env.INKPOSTER_FRAME_MODEL;
+	const rotate = parseRotation(
+		process.env.INKPOSTER_ROTATE,
+		"INKPOSTER_ROTATE",
+	);
+	const size = model
+		? wallSize(getFrameResolution(parseFrameModel(model)), rotate)
+		: undefined;
+	if (!connect) return { size, show: notConnected("inkposter") };
+
+	const auth = await InkposterAuth.create(getInkposterConfig());
+	return {
+		size,
+		async show(image) {
+			const result = await uploadAndPoll(auth, image);
+			return {
+				queueId: result.convertResponse.queueId,
+				resize: {
+					originalSize: `${result.resize.originalWidth}x${result.resize.originalHeight}`,
+					targetSize: `${result.resize.targetWidth}x${result.resize.targetHeight}`,
+					frameModel: auth.config.frameModel,
+				},
+				poll: {
+					attempts: result.poll.attempts,
+					elapsedMs: result.poll.elapsedMs,
+					finalStatus: result.poll.finalResponse.status,
+					finalMessage: result.poll.finalResponse.message ?? null,
+					finalItem: result.poll.finalResponse.item ?? null,
+				},
+			};
+		},
+	};
 }
