@@ -35,7 +35,7 @@ jobs:
         uses: oven-sh/setup-bun@v2
 
       - name: Install dependencies (all platforms)
-        run: bun install --frozen-lockfile --os='*' --arch='*'
+        run: bun install --frozen-lockfile --os='*' --cpu='*'
 
       - name: Build binary
         run: bun build src/index.ts --compile --minify --target=${{ matrix.target }} --outfile=dist/${{ matrix.artifact }}
