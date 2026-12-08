@@ -19,7 +19,7 @@
 	"dependencies": {
 		"@ai-sdk/google": "^4.0.133",
 		"@ai-sdk/openai": "^4.0.130",
-		"@napi-rs/image": "^1.16.0",
+		"@napi-rs/image": "^1.16.1",
 		"ai": "^7.1.1",
 		"commander": "^15.1.0",
 		"fast-xml-parser": "^5.12.1",
