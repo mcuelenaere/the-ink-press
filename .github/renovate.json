@@ -1,5 +1,59 @@
 {
 	"$schema": "https://docs.renovatebot.com/renovate-schema.json",
 	"extends": ["config:recommended"],
-	"rangeStrategy": "bump"
+	"timezone": "Europe/Brussels",
+	"schedule": ["before 6am on Monday"],
+	"rangeStrategy": "bump",
+	"minimumReleaseAge": "3 days",
+	"vulnerabilityAlerts": {
+		"schedule": ["at any time"],
+		"minimumReleaseAge": null
+	},
+	"lockFileMaintenance": {
+		"enabled": true,
+		"schedule": ["before 6am on Monday"]
+	},
+	"customManagers": [
+		{
+			"customType": "regex",
+			"description": "Keep biome.json $schema aligned with @biomejs/biome",
+			"managerFilePatterns": ["/^biome\\.json$/"],
+			"matchStrings": [
+				"\"\\$schema\":\\s*\"https://biomejs\\.dev/schemas/(?<currentValue>[^/]+)/schema\\.json\""
+			],
+			"depNameTemplate": "@biomejs/biome",
+			"datasourceTemplate": "npm"
+		}
+	],
+	"packageRules": [
+		{
+			"description": "Group Vercel AI SDK packages together so @ai-sdk/provider-utils stays in sync",
+			"matchPackageNames": ["ai", "/^@ai-sdk\\//"],
+			"groupName": "Vercel AI SDK"
+		},
+		{
+			"description": "Group @biomejs/biome with the biome.json $schema URL",
+			"matchPackageNames": ["@biomejs/biome"],
+			"groupName": "Biome"
+		},
+		{
+			"description": "Group remaining non-major npm updates weekly",
+			"matchManagers": ["bun"],
+			"matchUpdateTypes": ["minor", "patch"],
+			"matchPackageNames": ["!ai", "!/^@ai-sdk\\//", "!@biomejs/biome"],
+			"groupName": "Weekly non-major npm updates"
+		},
+		{
+			"description": "Group non-major GitHub Actions updates weekly",
+			"matchManagers": ["github-actions"],
+			"matchUpdateTypes": ["minor", "patch", "digest"],
+			"groupName": "GitHub Actions (non-major)"
+		},
+		{
+			"description": "Group non-major Docker base image updates weekly",
+			"matchManagers": ["dockerfile"],
+			"matchUpdateTypes": ["minor", "patch", "digest"],
+			"groupName": "Docker base images"
+		}
+	]
 }

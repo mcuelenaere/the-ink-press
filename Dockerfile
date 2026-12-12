@@ -8,7 +8,7 @@ RUN bun install --frozen-lockfile
 COPY . .
 RUN bun run compile
 
-FROM gcr.io/distroless/cc-debian13
+FROM gcr.io/distroless/cc-debian13:latest
 
 WORKDIR /app
 
