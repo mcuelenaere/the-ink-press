@@ -17,7 +17,7 @@
 		"format": "biome check --write"
 	},
 	"dependencies": {
-		"@ai-sdk/google": "^4.0.133",
+		"@ai-sdk/google": "^4.0.139",
 		"@ai-sdk/openai": "^4.0.130",
 		"@napi-rs/image": "^1.16.0",
 		"ai": "^7.1.1",
