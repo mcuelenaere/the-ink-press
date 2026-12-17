@@ -54,14 +54,28 @@ async function afiFilmIds(): Promise<string[]> {
 	return ids;
 }
 
-/** Best Picture and Palme d'Or winners plus the AFI 100, with an English Wikipedia article. */
+/**
+ * Wikipedia language editions a film needs to count as widely known. Award
+ * lists carry a long tail of films few people have heard of (1930s Best
+ * Picture nominees, art-house Palme d'Or winners); this cuts that tail and
+ * leaves ~330 films, mostly from 1990 on.
+ */
+const MIN_SITELINKS = 50;
+
+/**
+ * Widely known films from Best Picture winners and nominees, Palme d'Or
+ * winners, Best Animated Feature winners and nominees and the AFI 100, with an
+ * English Wikipedia article.
+ */
 async function candidateFilms(): Promise<Film[]> {
 	const afi = (await afiFilmIds()).map((id) => `wd:${id}`).join(" ");
 	// People who received an award have no publication date (P577), which keeps
 	// this to films without an expensive subclass-of-film walk. Many English
 	// labels now live in the language-neutral "mul" label.
 	const query = `SELECT ?film ?title (MIN(YEAR(?date)) AS ?year) ?article WHERE {
-  { ?film wdt:P166 wd:Q102427 } UNION { ?film wdt:P166 wd:Q179808 } UNION { VALUES ?film { ${afi} } }
+  { ?film wdt:P166|wdt:P1411 wd:Q102427 } UNION { ?film wdt:P166 wd:Q179808 }
+  UNION { ?film wdt:P166|wdt:P1411 wd:Q106800 } UNION { VALUES ?film { ${afi} } }
+  ?film wikibase:sitelinks ?links FILTER(?links >= ${MIN_SITELINKS})
   ?film wdt:P577 ?date .
   OPTIONAL { ?film rdfs:label ?en FILTER(LANG(?en) = "en") }
   OPTIONAL { ?film rdfs:label ?mul FILTER(LANG(?mul) = "mul") }
