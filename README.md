@@ -17,8 +17,10 @@ target. A scheduler outside this repo runs it, e.g. every morning and evening.
 | `onthisday`      | An event from today's date in history, painted by an artist of its era                                  |
 | `masterpiece`    | A real public-domain painting from the Met's highlights (no AI), skipping dark ones                     |
 
-Movie films are Best Picture and Palme d'Or winners (Wikidata) plus AFI's 100
-Years...100 Movies (from its Wikipedia table); the scene is chosen from the
+Movie films are Best Picture winners and nominees, Palme d'Or winners and Best
+Animated Feature winners and nominees (Wikidata) plus AFI's 100 Years...100
+Movies (from its Wikipedia table), kept to films with at least 50 Wikipedia
+language editions so the obscure ones drop out; the scene is chosen from the
 film's Wikipedia plot.
 
 `--concept` takes a comma-separated list and picks one at random per run,
