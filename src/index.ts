@@ -376,7 +376,7 @@ async function main() {
 	// Used for the LLM brief steps and the Gemini image step.
 	if (needsAi(concept)) getRequiredEnv("AI_GATEWAY_API_KEY");
 
-	// Connect to the display first (e.g. Inkposter login) so bad credentials
+	// Connect to the display first (e.g. Home Assistant check) so bad credentials
 	// fail before anything is generated.
 	const target = await createTarget(cli.target, cli.upload);
 

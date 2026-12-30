@@ -38,7 +38,7 @@ time; set `TZ` in containers).
 
 | Target                | Display                                                                            |
 | --------------------- | ---------------------------------------------------------------------------------- |
-| `inkposter` (default) | Inkposter frame, through Inkposter's cloud API                                     |
+| `inkposter` (default) | Inkposter frame, through Home Assistant's `ha_inkposter` integration               |
 | `bloomin8`            | BLOOMIN8 E-Ink Canvas, through Home Assistant's `bloomin8_eink_canvas` integration |
 
 Credentials are only needed with `--upload`, and are checked before anything is
@@ -57,22 +57,25 @@ Then set `AI_GATEWAY_API_KEY` (used for ChatGPT web search
 briefs (`openai/gpt-6-luna`), and `google/gemini-3.1-flash-image`). The
 `masterpiece` concept doesn't need it.
 
-### Inkposter
+### Home Assistant
 
-- `INKPOSTER_EMAIL`, `INKPOSTER_PASSWORD`: your Inkposter account
-- `INKPOSTER_FRAME_UUID`: the frame to upload to
-- `INKPOSTER_FRAME_MODEL`: `Frame_13_3`, `Frame_28_5`, `Frame_31_5` (or `13.3`, `28.5`, `31.5`); also sets the shape images are composed for
-- `INKPOSTER_ROTATE` (optional): `0`, `90`, `180`, `270`; useful if the image appears upside down
-- `INKPOSTER_TOKEN_FILE` (optional): where auth state is persisted (default: `.inkposter-tokens.json`)
-
-The app logs in on first run, persists tokens and refreshes them as needed.
-
-### BLOOMIN8 (via Home Assistant)
-
-Install the BLOOMIN8 E-Ink Canvas integration in Home Assistant, then set:
+Both targets upload through Home Assistant, so when using `--upload` set:
 
 - `HA_URL`: e.g. `http://homeassistant.local:8123`
 - `HA_TOKEN`: a long-lived access token (Profile → Security)
+
+### Inkposter (`ha-inkposter`)
+
+Install the [`ha-inkposter`](https://github.com/mcuelenaere/ha-inkposter) integration in Home Assistant, then set:
+
+- `INKPOSTER_ENTITY`: the frame's `media_player.…` entity (e.g. `media_player.your_inkposter_display`)
+- `INKPOSTER_FRAME_MODEL` (optional): `Frame_13_3`, `Frame_28_5`, `Frame_31_5` (or `13.3`, `28.5`, `31.5`); auto-detected from Home Assistant on `--upload`, or set explicitly for dry runs so images are composed for your frame's shape
+- `INKPOSTER_ROTATE` (optional): `0`, `90`, `180`, `270`; rotates locally and overrides the frame's rotation option in Home Assistant (when unset, Home Assistant's frame option applies)
+
+### BLOOMIN8 (`bloomin8_eink_canvas`)
+
+Install the BLOOMIN8 E-Ink Canvas integration in Home Assistant, then set:
+
 - `BLOOMIN8_ENTITY`: the canvas's `media_player.…` entity
 - `BLOOMIN8_WAKE_ENTITY` (optional): its `button.…_wake_bluetooth` entity, pressed before each upload so a sleeping canvas responds; `BLOOMIN8_WAKE_SECONDS` (default `15`) is how long to wait after it
 - `BLOOMIN8_RESOLUTION` (optional): native panel resolution, default `2160x3060` (28.5")

@@ -3,13 +3,12 @@
 
 import { parseRotation, resizeCover } from "../image";
 import { getRequiredEnv, logStatus, sleep } from "../utils";
+import { getHomeAssistant, haRequest } from "./ha";
 import { notConnected, type Target, wallSize } from "./target";
 
 const DOMAIN = "bloomin8_eink_canvas";
 // Re-used every run so the canvas's storage doesn't fill up.
 const FILENAME = "the-ink-press.jpg";
-
-type HomeAssistant = { url: string; token: string };
 
 function parseResolution(value: string) {
 	const match = /^(\d+)x(\d+)$/.exec(value.trim());
@@ -21,28 +20,6 @@ function parseResolution(value: string) {
 	return { width: Number(match[1]), height: Number(match[2]) };
 }
 
-async function haRequest(
-	ha: HomeAssistant,
-	path: string,
-	body?: Record<string, unknown>,
-) {
-	const res = await fetch(`${ha.url}${path}`, {
-		method: body ? "POST" : "GET",
-		headers: {
-			Authorization: `Bearer ${ha.token}`,
-			"Content-Type": "application/json",
-		},
-		body: body ? JSON.stringify(body) : undefined,
-		signal: AbortSignal.timeout(180_000),
-	});
-	if (!res.ok) {
-		const text = await res.text().catch(() => "");
-		throw new Error(
-			`Home Assistant ${path} failed: HTTP ${res.status} ${text.slice(0, 300)}`,
-		);
-	}
-}
-
 export async function createBloomin8Target(connect: boolean): Promise<Target> {
 	const native = parseResolution(
 		process.env.BLOOMIN8_RESOLUTION ?? "2160x3060",
@@ -51,10 +28,7 @@ export async function createBloomin8Target(connect: boolean): Promise<Target> {
 	const size = wallSize(native, rotate);
 	if (!connect) return { size, show: notConnected("bloomin8") };
 
-	const ha = {
-		url: getRequiredEnv("HA_URL").replace(/\/+$/, ""),
-		token: getRequiredEnv("HA_TOKEN"),
-	};
+	const ha = getHomeAssistant();
 	const entityId = getRequiredEnv("BLOOMIN8_ENTITY");
 	const wakeEntityId = process.env.BLOOMIN8_WAKE_ENTITY;
 	// Calibration knob: how long the canvas needs after a Bluetooth wake.
